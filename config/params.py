@@ -28,7 +28,10 @@ lifetime_distribution_max_val = 13
 lifetime_distribution_bin_range = 0.73
 
 # List of fixed seeds used for GNN control models (graph shuffling of lifetimes and graph structure).
-shuffling_seed_list = [435, 410, 489, 521, 1425, 1536, 1680, 1825, 2287, 3583, 3658, 3812, 4013, 4507, 6913, 8280, 8936, 9196, 9675, 9864]
+seed_list = [435, 410, 489, 521, 1425, 1536, 1680, 1825, 2287, 3583, 3658, 3812, 4013, 4507, 6913, 8280, 8936, 9196, 9675, 9864]
+
+# Backward-compatible name used by older shuffling/structure code.
+shuffling_seed_list = seed_list
 
 # Number of random seeds to generate for repeated experiments.
 seeds_amount = 20

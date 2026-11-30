@@ -15,7 +15,7 @@ echo "SLURM_ARRAY_TASK_ID"=$SLURM_ARRAY_TASK_ID
 
 ### Start you code below ####
 module load anaconda              ### load anaconda module
-source activate tnbc_flim         ### activate a conda environment, replace my_env with your conda environment
+source activate tnbc_flim_test         ### activate a conda environment, replace my_env with your conda environment
 
 cd "$SLURM_SUBMIT_DIR"
 cd "TNBC-SPATIAL-CHROMATIN-COMPACTION"
@@ -26,7 +26,7 @@ graph_type=$1                      ### graph_type must be: gnn | structure_gnn |
 echo "Running graph type: ${graph_type}"
 
 if [[ "$graph_type" == "shuffling_gnn" ]]; then
-    python -u "${PY}" "${graph_type}" --patch-size 1500 --overlap 0.75 --feature_type 'lifetime' --max_dist 30 --n_seeds 1
+    python -u "${PY}" "${graph_type}" --patch-size 1500 --overlap 0.75 --feature_type 'lifetime' --max_dist 30 --n_seeds 20
 else
-    python -u "${PY}" "${graph_type}" --patch-size 1500 --overlap 0.75 --feature_type 'lifetime' --max_dist 30
+    python -u "${PY}" "${graph_type}" --patch-size 2000 --overlap 0.75 --feature_type 'lifetime' --max_dist 30
 fi

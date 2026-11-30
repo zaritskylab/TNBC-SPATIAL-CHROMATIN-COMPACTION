@@ -9,6 +9,7 @@ import config.params as params
 import pandas as pd
 import torch
 from torch_geometric.data import Data, Dataset
+from torch_geometric.utils import to_undirected
 from tqdm import tqdm
 import pickle
 import sys
@@ -82,17 +83,19 @@ class FLIMGraphDataset(Dataset):
         x = cells_features
         # coords = np.array([G.nodes[n]['pos'] for n in G.nodes()])
         coords = np.array(coords)
-        edges = list(G.edges)
 
- 
+        
+        x = torch.tensor(x, dtype=torch.float)
+        pos = torch.tensor(coords, dtype=torch.float)
+
+        edges = list(G.edges)
         ''' edge_index: is tensor shape [2, num of edges] - the first row contains the source nodes of the edges
                         and the second row contains the target nodes of the edges.'''
         edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
+        edge_index = to_undirected(edge_index, num_nodes=x.size(0))
         # x = [[cf] for cf in cells_features]
-        x = torch.tensor(x, dtype=torch.float)
 
         y = torch.tensor(group, dtype=torch.long)
-        pos = torch.tensor(coords, dtype=torch.float)
 
         return Data(x=x, edge_index=edge_index, pos=pos, y=y, name=graph_id)
     

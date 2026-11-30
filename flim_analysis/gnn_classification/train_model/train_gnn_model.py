@@ -1,4 +1,5 @@
 import os
+from shutil import copy
 
 from utils.data_func import *
 import config.const as const
@@ -17,6 +18,8 @@ import numpy as np
 from tqdm import tqdm
 import pickle
 import random
+import copy
+
 
 from torch.nn import BatchNorm1d
 from joblib import Parallel, delayed
@@ -359,7 +362,8 @@ def train_and_validate(
         # Save the best model
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_model_state = train_model.state_dict()
+            best_epoch = epoch
+            best_model_state = copy.deepcopy(train_model.state_dict())
 
     return best_model_state, train_losses, val_losses
 
@@ -432,7 +436,7 @@ def get_train_val_split(mapping_subgraph_df, train_val_indices, test_size=0.2, r
     return train_gnn_indices, val_gnn_indices
 
 
-def get_train_val_test_indices(mapping_subgraph_df, k_out=5, seed_val=42):
+def get_train_val_test_indices_k_fold(mapping_subgraph_df, k_out=5, seed_val=42):
     """
     Generate train/validation and test indices for each fold using StratifiedKFold.
 
@@ -475,6 +479,26 @@ def get_train_val_test_indices(mapping_subgraph_df, k_out=5, seed_val=42):
 
     return folds
 
+
+def get_train_val_test_indices_loocv(mapping_subgraph_df, k_out=5, seed_val=42):
+    leap_ids = mapping_subgraph_df["leap_ID"].drop_duplicates().to_numpy()
+    loo = LeaveOneOut()
+    folds = []
+
+    for train_val_positions, test_position in loo.split(leap_ids):
+        train_val_leap_ids = leap_ids[train_val_positions]
+        test_leap_id = leap_ids[test_position[0]]
+
+        train_val_indices = mapping_subgraph_df[mapping_subgraph_df["leap_ID"].isin(train_val_leap_ids)]["gnn_data_idx"].tolist()
+
+        test_indices = mapping_subgraph_df[mapping_subgraph_df["leap_ID"].eq(test_leap_id)]["gnn_data_idx"].tolist()
+
+        folds.append({
+            "train_val_indices": train_val_indices,
+            "test_indices": test_indices,
+        })
+
+    return folds
 
 def aggregate_results_by_leap_id(subsamples_results):
     """
@@ -538,7 +562,7 @@ def aggregate_results_by_leap_id(subsamples_results):
     return aggregated_results_df
 
 
-def gnn_train_test_k_fold(data_dict, mapping_subgraph_df, device, seed_dir, seed_val, k_out, run_params, aggregation=True, neptune_run=None):
+def gnn_train_test_folds(data_dict, mapping_subgraph_df, device, seed_dir, seed_val, k_out, run_params, aggregation=True, neptune_run=None):
 
     """
     Train and evaluate a GNN model using k-fold cross-validation on graph-based FLIM data.
@@ -626,7 +650,8 @@ def gnn_train_test_k_fold(data_dict, mapping_subgraph_df, device, seed_dir, seed
     results = []
     models_dict = {}
 
-    folds = get_train_val_test_indices(mapping_subgraph_df, k_out=k_out, seed_val=42)
+    # folds = get_train_val_test_indices_loocv(mapping_subgraph_df, k_out=k_out, seed_val=42)
+    folds = get_train_val_test_indices_k_fold(mapping_subgraph_df, k_out=k_out, seed_val=seed_val)
 
     # Access train/val and test indices for each fold
     for fold_idx, fold in enumerate(folds, start=1):
@@ -834,15 +859,16 @@ def run_patch_gnn_pipeline_per_one_model_parameters(
     max_dist: int,
     k_out: int,
     model_params: dict,
-    seeds_amount: int = 20,
+    # seeds_amount: int = 20,
+    seed_val: int,
     aggregation: bool = True, 
     tissue_resolution: str = 'patch_tissue', 
     ):
     """
     Full training pipeline for GNN evaluation on patch-level FLIM data.
 
-    Loads preprocessed PyTorch Geometric data, trains multiple models across seeds,
-    and evaluates performance with and without aggregation.
+    Loads preprocessed PyTorch Geometric data, trains one model using the
+    supplied seed, and evaluates its performance.
 
     Parameters
     ----------
@@ -863,7 +889,7 @@ def run_patch_gnn_pipeline_per_one_model_parameters(
 
     model_params : dict
         Dictionary containing all GNN model hyperparameters, passed directly to
-        `gnn_train_test_k_fold`, e.g.:
+        `gnn_train_test_folds`, e.g.:
             - model_type
             - hidden_layers
             - dropout_rate
@@ -876,9 +902,8 @@ def run_patch_gnn_pipeline_per_one_model_parameters(
             - batch_size
             - test_ratio
 
-    seeds_amount : int, optional
-        Number of different random seeds used for repeated training runs.
-        Default is 20.
+    seed_val : int
+        The random seed used for the current training run.
 
     aggregation : bool, optional
         Whether to compute LEAP-level aggregated predictions.
@@ -891,11 +916,6 @@ def run_patch_gnn_pipeline_per_one_model_parameters(
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-
-    evaluation_seeds = [random.randint(1, 10000) for _ in range(seeds_amount)]
-    print(f"Evaluation seeds: {evaluation_seeds}")
-
-
     patch_params = f'size_{patch_size}_overlap_{overlap}'
     graph_file_dir = os.path.join(const.GNN_DIR, feature_type, tissue_resolution, f"max_distance_{max_dist}", 'pytorch_geo')
     data_pytorch_geo_dir = os.path.join(graph_file_dir, patch_params, 'data')
@@ -906,9 +926,10 @@ def run_patch_gnn_pipeline_per_one_model_parameters(
     preprocessed_data, subgraphs_df = load_and_preprocess_data(mapping_df_file, data_file)
 
     date_str = datetime.now().strftime("%d_%m_%Y")
-    model_results_dir = os.path.join(graph_file_dir, patch_params, 'results', date_str)
+    # model_results_dir = os.path.join(graph_file_dir, patch_params, 'results', date_str)
+    model_results_dir = os.path.join(graph_file_dir, patch_params, 'results', 'k_fold')
+
     os.makedirs(model_results_dir, exist_ok=True)
-    results_list = []
     
     print("Start processing model parameters: " + ", ".join([f"{k}={v}" for k, v in model_params.items()]))
 
@@ -918,79 +939,51 @@ def run_patch_gnn_pipeline_per_one_model_parameters(
 
     results_dir = os.path.join(model_results_dir, model_param_dir)
 
-    seed_results_list = []
-    auc_scores, auc_agg_scores, auc_agg_filter_scores = [], [], []
 
+    # for seed_val in evaluation_seeds:
+    print(f"  Start processing seed={seed_val}")
+    seed_dir = os.path.join(results_dir, str(seed_val))
+    os.makedirs(seed_dir, exist_ok=True)
 
-    for seed_val in evaluation_seeds:
-        print(f"  Start processing seed={seed_val}")
-        seed_dir = os.path.join(results_dir, str(seed_val))
-        os.makedirs(seed_dir, exist_ok=True)
+    ######## FIX ALL RANDOM SEEDS FOR REPRODUCIBILITY ########
+    np.random.seed(seed_val)
+    random.seed(seed_val)
+    torch.manual_seed(seed_val)
+    torch.cuda.manual_seed(seed_val)
+    torch.cuda.manual_seed_all(seed_val)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    ######## FIX ALL RANDOM SEEDS FOR REPRODUCIBILITY ########
 
-        ######## FIX ALL RANDOM SEEDS FOR REPRODUCIBILITY ########
-        np.random.seed(seed_val)
-        random.seed(seed_val)
-        torch.manual_seed(seed_val)
-        torch.cuda.manual_seed(seed_val)
-        torch.cuda.manual_seed_all(seed_val)
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
-        ######## FIX ALL RANDOM SEEDS FOR REPRODUCIBILITY ########
+    results = gnn_train_test_folds(
+        preprocessed_data, subgraphs_df, device, seed_dir,
+        seed_val=seed_val, k_out=k_out, run_params=model_params,
+        aggregation=aggregation
+    )
 
-        results = gnn_train_test_k_fold(
-            preprocessed_data, subgraphs_df, device, seed_dir,
-            seed_val=seed_val, k_out=k_out, run_params=model_params,
-            aggregation=aggregation
-        )
+    auc_score, fpr, tpr, auc_agg, fpr_agg, tpr_agg, auc_agg_filter, fpr_agg_filter, tpr_agg_filter = results
 
-        auc_score, fpr, tpr, auc_agg, fpr_agg, tpr_agg, auc_agg_filter, fpr_agg_filter, tpr_agg_filter = results
+    # print("\n Finished logging to Neptune")
 
-        # print("\n Finished logging to Neptune")
+    seed_results_df = pd.DataFrame([{
+        "seed_val": seed_val,
+        "auc_score": auc_score,
+        "fpr": fpr,
+        "tpr": tpr,
+        "auc_agg": auc_agg,
+        "fpr_agg": fpr_agg,
+        "tpr_agg": tpr_agg,
+        "auc_agg_filter": auc_agg_filter,
+        "fpr_agg_filter": fpr_agg_filter,
+        "tpr_agg_filter": tpr_agg_filter,
+    }])
 
-        seed_results_list.append({
-            'seed_val': seed_val,
-            'auc_score': auc_score,
-            'fpr': fpr,
-            'tpr': tpr,
-            'auc_agg': auc_agg,
-            'fpr_agg': fpr_agg,
-            'tpr_agg': tpr_agg,
-            'auc_agg_filter': auc_agg_filter,
-            'fpr_agg_filter': fpr_agg_filter,
-            'tpr_agg_filter': tpr_agg_filter
-        })
+    print(f"  Finished processing seed={seed_val}")
 
-        auc_scores.append(auc_score)
-        auc_agg_scores.append(auc_agg)
-        auc_agg_filter_scores.append(auc_agg_filter)
-        print(f"  Finished processing seed={seed_val}")
-
-    seed_results_df = pd.DataFrame(seed_results_list)
-    seed_results_path = os.path.join(results_dir, "seed_results.pkl")
+    seed_results_path = os.path.join(seed_dir, "seed_results.pkl")
     seed_results_df.to_pickle(seed_results_path)
     print(f"Saved seed-level results at {seed_results_path}")
 
-    # Compute performance statistics
-    subgraph_stats = calculate_auc_statistics(seed_results_df, 'auc_score')
-    agg_stats = calculate_auc_statistics(seed_results_df, 'auc_agg')
-    agg_filter_stats = calculate_auc_statistics(seed_results_df, 'auc_agg_filter')
-
-    results_list.append({
-        'date': date_str,
-        'max_dist': max_dist,
-        'patch_size': patch_size,
-        'overlap': overlap,
-        'feature_type': feature_type,
-        **model_params,  # dynamically include all model hyperparameters
-        **{f"{k}": v for k, v in subgraph_stats.items()},
-        **{f"{k}_agg": v for k, v in agg_stats.items()},
-        **{f"{k}_agg_filter": v for k, v in agg_filter_stats.items()},
-    })
-
-    results_df = pd.DataFrame(results_list)
-    output_file = os.path.join(model_results_dir, f"summary_results_{model_param_dir}.pkl")
-    results_df.to_pickle(output_file)
-    print(f"Results saved to {output_file}")
     print(f"Finished processing max_dist={max_dist}")
 
 
@@ -1100,7 +1093,7 @@ def run_patch_gnn_pipeline_per_one_model_parameters_shuffling(
     ######## FIX ALL RANDOM SEEDS FOR REPRODUCIBILITY ########
 
 
-    results = gnn_train_test_k_fold(
+    results = gnn_train_test_folds(
         preprocessed_data, subgraphs_df, device, seed_dir,
         seed_val=seed_shuffle_val, k_out=k_out, run_params=model_params,
         aggregation=aggregation
@@ -1240,7 +1233,7 @@ def run_patch_gnn_pipeline_per_one_model_parameters_structure(
     ######## FIX ALL RANDOM SEEDS FOR REPRODUCIBILITY ########
 
 
-    results = gnn_train_test_k_fold(
+    results = gnn_train_test_folds(
         preprocessed_data, subgraphs_df, device, seed_dir,
         seed_val=seed_val, k_out=k_out, run_params=model_params,
         aggregation=aggregation
