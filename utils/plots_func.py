@@ -239,7 +239,7 @@ def plot_mean_auc_roc_lists(
     plt.show()
 
 
-def plot_boxplot_by_category(df, col, category_col='category', title=None, ylabel=None, figsize=(4, 4), order=None):
+def plot_boxplot_by_category(df, col, category_col='category', title=None, ylabel=None, figsize=(4, 4), order=None, show_points=True, ymin=None, ymax=None):
     """
     Plots a boxplot and stripplot for the specified column (col) of the DataFrame,
     grouped by the given category column. Automatically handles any number of categories.
@@ -274,8 +274,14 @@ def plot_boxplot_by_category(df, col, category_col='category', title=None, ylabe
                 palette=color_map, showfliers=False, boxprops=dict(alpha=.5))
 
     # Stripplot
-    sns.stripplot(x=category_col, y=col, data=df, order=order,
+    if show_points:
+        sns.stripplot(x=category_col, y=col, data=df, order=order,
                   palette=color_map, dodge=True, alpha=0.7, jitter=True)
+
+    if ymin is not None:
+        plt.ylim(ymin=ymin)
+    if ymax is not None:
+        plt.ylim(ymax=ymax)
 
     plt.ylabel(ylabel if ylabel else col)
     plt.title(title if title else f'{col} by {category_col}')
@@ -1686,3 +1692,249 @@ def plot_transition_2_path_homo_hetro_region(leap_id, prob_coords, lifetime_and_
     plt.show()
 
 
+def plot_transition_paths_on_lifetime_image(
+    img_path,
+    leap_id,
+    prob_coords,
+    radius_list,
+    figure_save_dir=None,
+    save_plot=False,
+    val_min=None,
+    val_max=None,
+):
+    # Load fluorescence-lifetime image
+    img = tifffile.imread(img_path)
+    img = np.squeeze(img)
+
+    # Exclude zero background
+    valid_data = img[np.isfinite(img) & (img != 0)]
+
+    if val_min is None:
+        val_min = np.percentile(valid_data, 0.2)
+
+    if val_max is None:
+        val_max = np.percentile(valid_data, 99.75)
+
+    print("Lifetime color limits:", val_min, val_max)
+
+    # Arrange path coordinates
+    grouped_coords = (
+        prob_coords
+        .sort_values(["index", "vertex-index"])
+        .groupby("index")
+        .agg({
+            "axis-0": list,
+            "axis-1": list,
+        })
+        .rename(columns={
+            "axis-0": "y_coord",
+            "axis-1": "x_coord",
+        })
+        .reset_index()
+    )
+
+    # Circle color normalization
+    norm = mcolors.Normalize(
+        vmin=min(radius_list),
+        vmax=max(radius_list)
+    )
+
+    orange_cmap = truncate_cmap(
+        cm.Oranges,
+        0.3,
+        0.8
+    )
+
+    blue_cmap = truncate_cmap(
+        cm.Blues,
+        0.3,
+        0.8
+    )
+
+    path_colors = [
+        "darkorange",
+        "navy"
+    ]
+
+    radius_cmaps = [
+        orange_cmap,
+        blue_cmap
+    ]
+
+    # Plot lifetime image
+    fig, ax = plt.subplots(figsize=(7.4, 6.4))
+
+    lifetime_image = ax.imshow(
+        img,
+        cmap="magma",
+        vmin=val_min,
+        vmax=val_max,
+        interpolation="nearest"
+    )
+
+    # Add fluorescence-lifetime color bar
+    colorbar = fig.colorbar(
+        lifetime_image,
+        ax=ax,
+        orientation="vertical",
+        fraction=0.035,
+        pad=0.02,
+        shrink=0.75
+    )
+
+    colorbar.set_label(
+        "Fluorescence lifetime (ns)",
+        fontsize=10
+    )
+
+    colorbar.ax.tick_params(
+        labelsize=9
+    )
+
+    # Plot transition paths
+    for path_idx, row in grouped_coords.iterrows():
+        x_coord = row["x_coord"]
+        y_coord = row["y_coord"]
+
+        path_color = path_colors[path_idx % 2]
+        radius_cmap = radius_cmaps[path_idx % 2]
+
+        ax.plot(
+            x_coord,
+            y_coord,
+            color=path_color,
+            linewidth=1.2
+        )
+
+        for radius in radius_list:
+            circle_color = radius_cmap(
+                norm(radius)
+            )
+
+            for x, y in zip(x_coord, y_coord):
+                ax.add_patch(
+                    Circle(
+                        (x, y),
+                        radius,
+                        edgecolor=circle_color,
+                        facecolor="none",
+                        linewidth=1
+                    )
+                )
+
+    # Add scale bar
+    scalebar = ScaleBar(
+        dx=1.139,
+        units="µm",
+        location="lower right",
+        color="white",
+        box_alpha=0,
+        scale_loc="bottom"
+    )
+
+    scalebar.set_font_properties({
+        "size": 10,
+        "weight": "bold"
+    })
+
+    ax.add_artist(scalebar)
+
+    ax.set_title(
+        "Spatial Transitions Across the Fluorescence Lifetime Image",
+        fontsize=11
+    )
+
+    ax.axis("off")
+    fig.tight_layout()
+
+    if save_plot:
+        output_path = os.path.join(
+            figure_save_dir,
+            
+        )
+
+        save_fig(figure_save_dir, f"LEAP{leap_id}_transition_paths_lifetime_image", 'png', plt, transparent=True)
+
+        print(f"Figure saved to: {output_path}")
+
+    plt.show()
+
+    return fig, ax
+
+
+
+def plot_mean_mae_by_leap(df, max_distance=220, ncols=4):
+    analysis_df = df.copy()
+    analysis_df["leap_ID"] = analysis_df["leap_ID"].astype(str).str.zfill(3)
+
+    radius_columns = sorted(
+        [
+            col for col in analysis_df.columns
+            if col.startswith("mae_radius_")
+            and int(col.split("_")[-1]) <= max_distance
+        ],
+        key=lambda col: int(col.split("_")[-1])
+    )
+
+    if not radius_columns:
+        raise ValueError(f"No MAE radius columns were found through radius {max_distance}")
+
+    radii = np.array(
+        [int(col.split("_")[-1]) for col in radius_columns],
+        dtype=float
+    )
+
+    mean_mae_by_leap = (
+        analysis_df
+        .groupby("leap_ID", as_index=False)[radius_columns]
+        .mean()
+    )
+
+    n_leaps = len(mean_mae_by_leap)
+    nrows = int(np.ceil(n_leaps / ncols))
+
+    fig, axes = plt.subplots(
+        nrows=nrows,
+        ncols=ncols,
+        figsize=(4 * ncols, 3 * nrows),
+        sharex=True,
+        sharey=False,
+        constrained_layout=True
+    )
+
+    axes = np.atleast_1d(axes).flatten()
+    colors = sns.color_palette("viridis", n_colors=n_leaps)
+
+    for ax, (_, row), color in zip(
+        axes,
+        mean_mae_by_leap.iterrows(),
+        colors
+    ):
+        mean_mae = row[radius_columns].to_numpy(dtype=float)
+
+        ax.plot(
+            radii,
+            mean_mae,
+            marker="o",
+            linewidth=2,
+            color=color
+        )
+
+        ax.set_title(f'Leap {row["leap_ID"]}')
+        ax.set_xticks(radii)
+        ax.tick_params(axis="x", rotation=90, labelsize=7)
+        ax.set_xlabel("Radius")
+        ax.set_ylabel("Mean MAE")
+        ax.grid(alpha=0.2)
+
+    for ax in axes[n_leaps:]:
+        ax.axis("off")
+
+    fig.suptitle(
+        f"Mean MAE across radii through {max_distance}",
+        fontsize=14
+    )
+
+    plt.show()
+
+    return mean_mae_by_leap
